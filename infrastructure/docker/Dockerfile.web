@@ -1,0 +1,46 @@
+# ── Base ─────────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS base
+RUN npm install -g pnpm@9
+WORKDIR /app
+COPY pnpm-workspace.yaml package.json turbo.json tsconfig.base.json ./
+
+# ── Dependencies ──────────────────────────────────────────────────────────────
+FROM base AS deps
+COPY apps/web/package.json ./apps/web/
+COPY packages/shared-types/package.json ./packages/shared-types/
+RUN pnpm install --frozen-lockfile
+
+# ── Development ───────────────────────────────────────────────────────────────
+FROM deps AS development
+COPY apps/web ./apps/web
+COPY packages/shared-types ./packages/shared-types
+EXPOSE 3000
+CMD ["pnpm", "--filter", "@nexus/web", "dev"]
+
+# ── Builder ───────────────────────────────────────────────────────────────────
+FROM deps AS builder
+COPY apps/web ./apps/web
+COPY packages/shared-types ./packages/shared-types
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN pnpm --filter @nexus/web run build
+
+# ── Production ────────────────────────────────────────────────────────────────
+FROM node:20-alpine AS production
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+
+RUN addgroup -S nexus && adduser -S nexus -G nexus
+
+COPY --from=builder /app/apps/web/public ./public
+COPY --from=builder /app/apps/web/.next/standalone ./
+COPY --from=builder /app/apps/web/.next/static ./.next/static
+
+RUN chown -R nexus:nexus /app
+USER nexus
+
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:3000 || exit 1
+
+CMD ["node", "server.js"]
